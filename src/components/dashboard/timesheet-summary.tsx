@@ -4,7 +4,9 @@ import { useState, useEffect, useCallback } from "react"
 import { createClient } from "@/lib/supabase/client"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Progress } from "@/components/ui/progress"
-import { Clock, TrendingUp, Calendar } from "lucide-react"
+import { Clock, TrendingUp, Calendar, RefreshCw } from "lucide-react"
+import { useToast } from "@/components/ui/use-toast"
+import { Button } from "@/components/ui/button"
 
 interface TimesheetSummaryProps {
   userId: string
@@ -20,173 +22,170 @@ export function TimesheetSummary({ userId, companyId }: TimesheetSummaryProps) {
   })
   const [isLoading, setIsLoading] = useState(true)
   const supabase = createClient()
+  const { toast } = useToast()
 
-  const loadSummary = async () => {
+  const loadSummary = useCallback(async () => {
     setIsLoading(true)
-    const now = new Date()
-    const startOfWeek = new Date(now.getFullYear(), now.getMonth(), now.getDate() - now.getDay())
-    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1)
-    const startOfWeekStr = startOfWeek.toISOString().split('T')[0]
-    const startOfMonthStr = startOfMonth.toISOString().split('T')[0]
+    try {
+      const now = new Date()
+      const startOfWeek = new Date(now.getFullYear(), now.getMonth(), now.getDate() - now.getDay())
+      const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1)
+      const startOfWeekStr = startOfWeek.toISOString().split('T')[0]
+      const startOfMonthStr = startOfMonth.toISOString().split('T')[0]
+      
+      console.log('Loading timesheet summary for:', { userId, companyId, startOfWeekStr, startOfMonthStr })
+      
+      let timesheets: any[] = [];
+      
+      // Fetch user's timesheets
+      const { data: userTimesheets, error: userError } = await supabase
+        .from("timesheets")
+        .select("*")
+        .eq('user_id', userId)
+        .order('date', { ascending: false });
+      
+      if (userError) throw userError;
+      timesheets = userTimesheets || [];
 
-    const mockUser = localStorage.getItem('mockUser')
-    
-    if (mockUser) {
-      // Load from localStorage for mock user
-      const mockTimesheets = JSON.parse(localStorage.getItem('mockTimesheets') || '[]')
+      // If no timesheets found and companyId is provided, try fetching by company
+      if (companyId && timesheets.length === 0) {
+        const { data: companyTimesheets, error: companyError } = await supabase
+          .from("timesheets")
+          .select("*")
+          .eq('company_id', companyId)
+          .order('date', { ascending: false });
+        
+        if (companyError) throw companyError;
+        timesheets = companyTimesheets || [];
+      }
       
-      const userTimesheets = mockTimesheets.filter((ts: any) => ts.user_id === userId)
-      const thisWeekTimesheets = userTimesheets.filter(
-        (ts: any) => ts.date >= startOfWeekStr
-      )
-      const thisMonthTimesheets = userTimesheets.filter(
-        (ts: any) => ts.date >= startOfMonthStr
+      console.log('Fetched timesheets:', timesheets.map(ts => ({ id: ts.id, date: ts.date, status: ts.status, hours_worked: ts.hours_worked })))
+      
+      // Filter for current week and month
+      const thisWeekTimesheets = timesheets.filter(
+        (ts: any) => new Date(ts.date).getTime() >= startOfWeek.getTime()
       )
       
+      const thisMonthTimesheets = timesheets.filter(
+        (ts: any) => new Date(ts.date).getTime() >= startOfMonth.getTime()
+      )
+      
+      // Calculate totals
       const thisWeekHours = thisWeekTimesheets.reduce(
-        (sum: number, entry: any) => sum + (entry.hours_worked || 0), 0
+        (sum: number, entry: any) => sum + (Number(entry.hours_worked) || 0), 0
       )
       
       const thisMonthHours = thisMonthTimesheets.reduce(
-        (sum: number, entry: any) => sum + (entry.hours_worked || 0), 0
+        (sum: number, entry: any) => sum + (Number(entry.hours_worked) || 0), 0
       )
       
-      const pendingEntries = thisMonthTimesheets.filter(
+      const pendingEntries = timesheets.filter(
         (ts: any) => ts.status === 'submitted'
       ).length
       
-      const approvedEntries = thisMonthTimesheets.filter(
+      const approvedEntries = timesheets.filter(
         (ts: any) => ts.status === 'approved'
       ).length
       
-      setSummary({
+      console.log('Calculated summary:', {
         thisWeekHours,
         thisMonthHours,
         pendingEntries,
         approvedEntries,
       })
-    } else if (companyId) {
-      // Real Supabase queries
-      const [
-        { data: weekData },
-        { data: monthData },
-        { data: statusData }
-      ] = await Promise.all([
-        supabase
-          .from("timesheets")
-          .select("hours_worked")
-          .or(`user_id.eq.${userId},company_id.eq.${companyId}`)
-          .gte("date", startOfWeekStr),
-        supabase
-          .from("timesheets")
-          .select("hours_worked")
-          .or(`user_id.eq.${userId},company_id.eq.${companyId}`)
-          .gte("date", startOfMonthStr),
-        supabase
-          .from("timesheets")
-          .select("status")
-          .or(`user_id.eq.${userId},company_id.eq.${companyId}`)
-          .gte("date", startOfMonthStr)
-      ])
-
-      const thisWeekHours = weekData?.reduce((sum, entry) => sum + (entry.hours_worked || 0), 0) || 0
-      const thisMonthHours = monthData?.reduce((sum, entry) => sum + (entry.hours_worked || 0), 0) || 0
-      const pendingEntries = statusData?.filter(entry => entry.status === 'submitted').length || 0
-      const approvedEntries = statusData?.filter(entry => entry.status === 'approved').length || 0
-
-      setSummary({
+      
+setSummary({
         thisWeekHours,
         thisMonthHours,
         pendingEntries,
         approvedEntries,
-      })
+      });
+    } catch (error) {
+      console.error('Error loading timesheet summary:', error)
+    } finally {
+      setIsLoading(false)
     }
-    setIsLoading(false)
-  }
+  }, [userId, companyId, supabase])
 
-  // Handle timesheet updates
-  const handleTimesheetUpdate = useCallback(() => {
-    loadSummary()
-  }, [userId, companyId])
+  const handleRefresh = useCallback(async () => {
+    await loadSummary();
+    toast({
+      title: 'Refreshed',
+      description: 'Timesheet summary has been updated',
+    });
+  }, [loadSummary, toast]);
 
+  // Set up real-time subscription
   useEffect(() => {
-    loadSummary()
-    
     // Listen for timesheet updates
-    window.addEventListener('timesheetUpdated', handleTimesheetUpdate)
+    const handleTimesheetUpdate = (event: Event) => {
+      const customEvent = event as CustomEvent;
+      console.log('Timesheet update received:', customEvent.detail);
+      loadSummary();
+    };
+    
+    window.addEventListener('timesheet-updated', handleTimesheetUpdate);
+    
+    // Set up Supabase real-time subscription
+    const channel = supabase
+      .channel('timesheets-changes')
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'timesheets',
+          filter: `user_id=eq.${userId}`,
+        },
+        (payload) => {
+          console.log('Supabase real-time update:', payload);
+          loadSummary();
+        }
+      )
+      .subscribe();
+    
+    // Initial load
+    loadSummary();
     
     return () => {
-      window.removeEventListener('timesheetUpdated', handleTimesheetUpdate)
-    }
-  }, [handleTimesheetUpdate])
-
-  if (isLoading) {
-    return (
-      <Card>
-        <CardHeader>
-          <CardTitle>Timesheet Summary</CardTitle>
-          <CardDescription>Loading your timesheet data...</CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-6">
-          <div className="space-y-3">
-            <div className="h-4 bg-gray-100 rounded w-3/4 animate-pulse"></div>
-            <div className="h-2 bg-gray-100 rounded w-full"></div>
-            <div className="h-2 bg-gray-100 rounded w-1/2"></div>
-          </div>
-          <div className="grid grid-cols-3 gap-4 pt-4">
-            {[1, 2, 3].map((i) => (
-              <div key={i} className="space-y-2">
-                <div className="h-4 bg-gray-100 rounded w-3/4"></div>
-                <div className="h-6 bg-gray-100 rounded w-1/2"></div>
-              </div>
-            ))}
-          </div>
-        </CardContent>
-      </Card>
-    )
-  }
+      window.removeEventListener('timesheet-updated', handleTimesheetUpdate);
+      supabase.removeChannel(channel);
+    };
+  }, [userId, supabase, loadSummary]);
 
   return (
     <Card>
-      <CardHeader>
-        <div className="flex justify-between items-center">
-          <div>
-            <CardTitle>Timesheet Summary</CardTitle>
-            <CardDescription>Your weekly and monthly work hours</CardDescription>
-          </div>
-          <button 
-            onClick={loadSummary}
-            className="text-sm text-blue-600 hover:text-blue-800"
-            disabled={isLoading}
-          >
-            {isLoading ? 'Refreshing...' : 'Refresh'}
-          </button>
-        </div>
-      </CardHeader>
-      <CardContent className="space-y-6">
+      <CardHeader className="flex flex-row items-center justify-between pb-2">
         <div>
-          <div className="flex items-center justify-between mb-2">
-            <span className="text-sm font-medium">This Week</span>
-            <span className="text-sm font-medium">{summary.thisWeekHours.toFixed(1)} hours</span>
-          </div>
-          <Progress 
-            value={Math.min((summary.thisWeekHours / 40) * 100, 100)} 
-            className="h-2" 
-          />
-          <p className="text-xs text-muted-foreground mt-1">
-            {summary.thisWeekHours >= 40 
-              ? 'Weekly goal reached! 🎉' 
-              : `${(40 - summary.thisWeekHours).toFixed(1)} hours remaining to reach weekly goal`}
-          </p>
+          <CardTitle className="text-sm font-medium">Timesheet Summary</CardTitle>
+          <CardDescription>
+            {isLoading 
+              ? 'Loading your timesheet data...' 
+              : summary.thisWeekHours >= 40 
+                ? 'Weekly goal reached! 🎉' 
+                : `${(40 - summary.thisWeekHours).toFixed(1)} hours remaining to reach weekly goal`}
+          </CardDescription>
         </div>
-
+        <Button
+          variant="ghost"
+          size="icon"
+          onClick={loadSummary}
+          disabled={isLoading}
+          className="h-8 w-8"
+        >
+          <RefreshCw className={`h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />
+        </Button>
+      </CardHeader>
+      <CardContent>
         <div className="grid grid-cols-3 gap-4">
           <div className="space-y-2">
             <div className="flex items-center gap-2 text-sm">
               <Clock className="h-4 w-4 text-blue-500" />
-              <span>This Month</span>
+              <span>This Week</span>
             </div>
-            <p className="text-2xl font-bold">{summary.thisMonthHours.toFixed(1)}h</p>
+            <p className="text-2xl font-bold">
+              {isLoading ? '...' : `${summary.thisWeekHours.toFixed(1)}h`}
+            </p>
           </div>
 
           <div className="space-y-2">
@@ -194,7 +193,9 @@ export function TimesheetSummary({ userId, companyId }: TimesheetSummaryProps) {
               <TrendingUp className="h-4 w-4 text-amber-500" />
               <span>Pending</span>
             </div>
-            <p className="text-2xl font-bold">{summary.pendingEntries}</p>
+            <p className="text-2xl font-bold">
+              {isLoading ? '...' : summary.pendingEntries}
+            </p>
           </div>
 
           <div className="space-y-2">
@@ -202,7 +203,9 @@ export function TimesheetSummary({ userId, companyId }: TimesheetSummaryProps) {
               <Calendar className="h-4 w-4 text-green-500" />
               <span>Approved</span>
             </div>
-            <p className="text-2xl font-bold">{summary.approvedEntries}</p>
+            <p className="text-2xl font-bold">
+              {isLoading ? '...' : summary.approvedEntries}
+            </p>
           </div>
         </div>
       </CardContent>

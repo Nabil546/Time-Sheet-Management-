@@ -15,9 +15,8 @@ export default function SignUpPage() {
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
   const [confirmPassword, setConfirmPassword] = useState("")
-  const [firstName, setFirstName] = useState("")
-  const [lastName, setLastName] = useState("")
   const [error, setError] = useState<string | null>(null)
+  const [successMessage, setSuccessMessage] = useState<string | null>(null)
   const [isLoading, setIsLoading] = useState(false)
   const router = useRouter()
 
@@ -26,7 +25,9 @@ export default function SignUpPage() {
     const supabase = createClient();
     setIsLoading(true);
     setError(null);
+    setSuccessMessage(null);
 
+    // Basic validation
     if (password !== confirmPassword) {
       setError("Passwords do not match");
       setIsLoading(false);
@@ -34,52 +35,63 @@ export default function SignUpPage() {
     }
 
     try {
-      // Sign up the user without email verification
-      const { data, error } = await supabase.auth.signUp({
+      // Create the user
+      const { data, error: signUpError } = await supabase.auth.signUp({
         email,
         password,
         options: {
-          // Skip email verification
-          emailRedirectTo: `${window.location.origin}/auth/login`,
-          data: {
-            first_name: firstName,
-            last_name: lastName,
-            email: email,
-          },
+          emailRedirectTo: `${window.location.origin}/dashboard`,
         },
       });
 
-      if (error) throw error;
+      if (signUpError) throw signUpError;
 
       if (data.user) {
-        try {
-          // Use a database function to create the profile
-          const { error: profileError } = await supabase.rpc('create_user_profile', {
-            p_user_id: data.user.id,
-            p_first_name: firstName,
-            p_last_name: lastName,
-            p_email: email
-          });
+        // First, create a company for the user
+        const { data: companyData, error: companyError } = await supabase
+          .from('companies')
+          .insert([
+            {
+              name: 'My Company',
+              created_by: data.user.id
+            }
+          ])
+          .select('id')
+          .single();
 
-          if (profileError) throw profileError;
+        if (companyError) throw companyError;
 
-        } catch (error: any) {
-          console.error("Profile creation error:", error);
-          try {
-            // Try to clean up auth user if profile creation fails
-            await supabase.auth.admin.deleteUser(data.user.id);
-          } catch (cleanupError) {
-            console.error("Failed to clean up user account:", cleanupError);
-            // Continue with the original error
-          }
-          throw new Error("Failed to create user profile. " + (error.message || 'Please try again later.'));
-        }
+        // Create a profile for the user with the new company
+        const { error: profileError } = await supabase
+          .from('profiles')
+          .insert([
+            {
+              id: data.user.id,
+              company_id: companyData.id,
+              email: email,
+              first_name: '',
+              last_name: '',
+              role: 'admin',
+              is_active: true
+            }
+          ]);
+
+        if (profileError) throw profileError;
+
+        setSuccessMessage('Account created successfully! Check your email to verify your account.');
+        
+        // Clear form
+        setEmail('');
+        setPassword('');
+        setConfirmPassword('');
       }
-
-      // Redirect to login page with success message
-      router.push("/auth/login?message=Account created successfully! You can now sign in.");
     } catch (error: any) {
-      console.error("Signup error:", error);
+      console.error("Signup error:", {
+        message: error?.message,
+        code: error?.code,
+        status: error?.status,
+        originalError: error
+      });
       const errorMessage = error?.message || 'An error occurred during signup. Please try again.';
       setError(errorMessage);
     } finally {
@@ -92,48 +104,19 @@ export default function SignUpPage() {
       <div className="w-full max-w-md">
         <Card className="shadow-xl border-0">
           <CardHeader className="space-y-1 text-center">
-            <CardTitle className="text-3xl font-bold text-gray-900">Join TimeTracker Pro</CardTitle>
-            <CardDescription className="text-gray-600">Create your account</CardDescription>
+            <CardTitle className="text-3xl font-bold text-gray-900">Create an Account</CardTitle>
+            <CardDescription className="text-gray-600">Sign up to get started</CardDescription>
           </CardHeader>
           <CardContent>
             <form onSubmit={handleSignUp} className="space-y-4">
-              <div className="grid grid-cols-2 gap-4">
-                <div className="space-y-2">
-                  <Label htmlFor="firstName" className="text-sm font-medium text-gray-700">
-                    First Name
-                  </Label>
-                  <Input
-                    id="firstName"
-                    type="text"
-                    required
-                    value={firstName}
-                    onChange={(e) => setFirstName(e.target.value)}
-                    className="h-11"
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="lastName" className="text-sm font-medium text-gray-700">
-                    Last Name
-                  </Label>
-                  <Input
-                    id="lastName"
-                    type="text"
-                    required
-                    value={lastName}
-                    onChange={(e) => setLastName(e.target.value)}
-                    className="h-11"
-                  />
-                </div>
-              </div>
-
               <div className="space-y-2">
                 <Label htmlFor="email" className="text-sm font-medium text-gray-700">
-                  Email
+                  Email *
                 </Label>
                 <Input
                   id="email"
                   type="email"
-                  placeholder="john@example.com"
+                  placeholder="you@example.com"
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
@@ -143,7 +126,7 @@ export default function SignUpPage() {
 
               <div className="space-y-2">
                 <Label htmlFor="password" className="text-sm font-medium text-gray-700">
-                  Password
+                  Password *
                 </Label>
                 <Input
                   id="password"
@@ -152,12 +135,14 @@ export default function SignUpPage() {
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   className="h-11"
+                  minLength={8}
                 />
+                <p className="text-xs text-gray-500">Use at least 8 characters</p>
               </div>
 
               <div className="space-y-2">
                 <Label htmlFor="confirmPassword" className="text-sm font-medium text-gray-700">
-                  Confirm Password
+                  Confirm Password *
                 </Label>
                 <Input
                   id="confirmPassword"
@@ -172,17 +157,29 @@ export default function SignUpPage() {
               {error && (
                 <div className="p-3 text-sm text-red-600 bg-red-50 border border-red-200 rounded-md">{error}</div>
               )}
+              {successMessage && (
+                <div className="p-3 text-sm text-green-700 bg-green-50 border border-green-200 rounded-md">
+                  {successMessage}
+                </div>
+              )}
 
-              <Button type="submit" className="w-full h-11 bg-blue-600 hover:bg-blue-700" disabled={isLoading}>
-                {isLoading ? "Creating account..." : "Create Account"}
+              <Button 
+                type="submit" 
+                className="w-full h-11 bg-blue-600 hover:bg-blue-700" 
+                disabled={isLoading || !email || !password || !confirmPassword}
+              >
+                {isLoading ? "Creating your account..." : "Create Account"}
               </Button>
             </form>
 
             <div className="mt-6 text-center text-sm text-gray-600">
               Already have an account?{" "}
               <Link href="/auth/login" className="font-medium text-blue-600 hover:text-blue-500">
-                Sign in
+                Sign in to your account
               </Link>
+            </div>
+            <div className="mt-2 text-center text-xs text-gray-500">
+              By creating an account, you agree to our Terms of Service and Privacy Policy.
             </div>
           </CardContent>
         </Card>
@@ -190,3 +187,4 @@ export default function SignUpPage() {
     </div>
   )
 }
+

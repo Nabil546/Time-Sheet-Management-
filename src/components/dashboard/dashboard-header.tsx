@@ -31,17 +31,11 @@ export function DashboardHeader({ user, profile }: DashboardHeaderProps) {
   const supabase = createClient()
 
   const handleSignOut = async () => {
-    if (user?.email === 'test@gmail.com') {
-      // Clear mock user data from localStorage
-      localStorage.removeItem('mockUser')
-      localStorage.removeItem('mockProfile')
-      router.push('/auth/login')
-      router.refresh()
-    } else {
-      // Handle real Supabase sign out
-      await supabase.auth.signOut()
-      router.push('/')
-    }
+    await supabase.auth.signOut()
+    // Clear any stored auth data
+    localStorage.removeItem('auth')
+    document.cookie = 'auth=; Path=/; Expires=Thu, 01 Jan 1970 00:00:01 GMT;'
+    router.push('/')
   }
 
   const initials = `${profile.first_name?.[0] || ""}${profile.last_name?.[0] || ""}`.toUpperCase()

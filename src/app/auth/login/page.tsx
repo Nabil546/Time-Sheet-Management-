@@ -1,7 +1,6 @@
 "use client"
 
 import type React from "react"
-
 import { createClient } from "@/lib/supabase/client"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -24,7 +23,7 @@ export default function LoginPage() {
   useEffect(() => {
     const message = searchParams.get('message')
     if (message) {
-      setMessage(message)
+      setMessage(decodeURIComponent(message))
     }
   }, [searchParams])
 
@@ -32,56 +31,78 @@ export default function LoginPage() {
     e.preventDefault()
     setIsLoading(true)
     setError(null)
+    setMessage(null)
 
     try {
-      // Hardcoded test credentials for development
-      if (email === 'test@gmail.com' && password === 'test1234') {
-        // Create a mock user object
-        const mockUser = {
-          id: 'test-user-123',
-          email: 'test@gmail.com',
-          user_metadata: {
-            first_name: 'Test',
-            last_name: 'User'
-          }
-        }
-
-        // Create a mock profile
-        const mockProfile = {
-          id: mockUser.id,
-          email: mockUser.email,
-          first_name: mockUser.user_metadata.first_name,
-          last_name: mockUser.user_metadata.last_name,
-          role: 'admin',
-          company_id: 'test-company-123',
-          companies: {
-            name: 'Test Company',
-            domain: 'test.com'
-          }
-        }
-
-        // Store in localStorage for client-side access
-        localStorage.setItem('mockUser', JSON.stringify(mockUser))
-        localStorage.setItem('mockProfile', JSON.stringify(mockProfile))
-        
-        // Set cookies for server-side access
-        document.cookie = `mockUser=${encodeURIComponent(JSON.stringify(mockUser))}; path=/; max-age=86400` // 1 day
-        document.cookie = `mockProfile=${encodeURIComponent(JSON.stringify(mockProfile))}; path=/; max-age=86400`
-
-        // Redirect to dashboard or previous page
-        const from = searchParams.get('from') || '/dashboard'
-        router.push(from)
-        return
+      console.log('Initializing Supabase client...')
+      const supabase = createClient()
+      
+      console.log('Attempting to sign in...')
+      const { data, error: signInError } = await supabase.auth.signInWithPassword({ 
+        email: email.trim(),
+        password: password.trim()
+      })
+      
+      if (signInError) {
+        console.error('Sign in error:', signInError)
+        throw signInError
       }
 
-      // If not using test credentials, try normal login
-      const supabase = createClient()
-      const { error } = await supabase.auth.signInWithPassword({ email, password })
-      if (error) throw error
+      console.log('Authentication successful, user:', data.user)
+      
+      // Get user profile
+      console.log('Fetching user profile...')
+      const { data: profileData, error: profileError } = await supabase
+        .from('profiles')
+        .select('*')
+        .eq('id', data.user.id)
+        .single()
+      
+      if (profileError) {
+        console.error('Profile fetch error:', profileError)
+        throw new Error('User profile not found. Please contact support.')
+      }
 
-      // Rest of your existing auth flow...
-    } catch (error: unknown) {
-      setError(error instanceof Error ? error.message : "An error occurred")
+      console.log('Profile data:', profileData)
+      
+      // Store auth data
+      const authData = {
+        user: {
+          id: data.user.id,
+          email: data.user.email,
+          role: profileData.role || 'user',
+          first_name: profileData.first_name || '',
+          last_name: profileData.last_name || ''
+        },
+        profile: profileData
+      }
+
+      // Store in localStorage
+      localStorage.setItem('auth', JSON.stringify(authData))
+      console.log('Auth data stored in localStorage')
+
+      // Set cookies for server-side access
+      const cookieOptions = `path=/; max-age=86400; SameSite=Lax${window.location.protocol === 'https:' ? '; Secure' : ''}` 
+      document.cookie = `auth=${encodeURIComponent(JSON.stringify(authData))}; ${cookieOptions}` 
+      
+      // Redirect to dashboard
+      const from = searchParams.get('from') || '/dashboard'
+      console.log('Redirecting to:', from)
+      window.location.href = from
+      
+    } catch (error: any) {
+      console.error('Login error:', error)
+      const errorMessage = error.error_description || error.message || 'An error occurred during login'
+      setError(errorMessage)
+      
+      // If it's a known error, provide more specific feedback
+      if (error.message?.includes('Invalid login credentials')) {
+        setError('Invalid email or password. Please try again.')
+      } else if (error.message?.includes('Email not confirmed')) {
+        setError('Please confirm your email before logging in.')
+      } else {
+        setError(`Login failed: ${errorMessage}`)
+      }
     } finally {
       setIsLoading(false)
     }
