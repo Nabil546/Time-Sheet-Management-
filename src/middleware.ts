@@ -15,14 +15,27 @@ export function middleware(request: NextRequest) {
     return NextResponse.next()
   }
 
-  // Check for mock user in cookies (for server components)
-  const mockUser = request.cookies.get('mockUser')
+  // Check for auth in cookies (for server components)
+  const authCookie = request.cookies.get('auth')
   
-  // If no mock user is found, redirect to login
-  if (!mockUser) {
+  // If no auth is found, redirect to login
+  if (!authCookie) {
     const loginUrl = new URL('/auth/login', request.url)
     loginUrl.searchParams.set('from', request.nextUrl.pathname)
     return NextResponse.redirect(loginUrl)
+  }
+
+  try {
+    // Verify the auth data is valid JSON
+    const authData = JSON.parse(decodeURIComponent(authCookie.value))
+    if (!authData?.user?.id) {
+      throw new Error('Invalid auth data')
+    }
+  } catch (error) {
+    // If auth data is invalid, clear it and redirect to login
+    const response = NextResponse.redirect(new URL('/auth/login', request.url))
+    response.cookies.delete('auth')
+    return response
   }
 
   return NextResponse.next()

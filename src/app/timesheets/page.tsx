@@ -3,130 +3,143 @@
 import { useEffect, useState, useCallback } from 'react'
 import { useRouter } from 'next/navigation'
 import { DashboardHeader } from '@/components/dashboard/dashboard-header'
-import { format, subDays } from 'date-fns'
+import { format } from 'date-fns'
 import { createClient } from '@/lib/supabase/client'
 import { subscribeToTimesheets } from '@/lib/realtime'
 
 type TimesheetEntry = {
-  id: string
-  date: string
-  hours_worked: number
-  status: 'draft' | 'submitted' | 'approved' | 'rejected'
-  description?: string
-  break_hours?: number
-  overtime_hours?: number
-  user_id?: string
-  company_id?: string
-  submitted_at?: string | null
-  created_at?: string
-  updated_at?: string
-}
+  id: string;
+  date: string;
+  hours_worked: number;
+  status: 'draft' | 'submitted' | 'approved' | 'rejected';
+  description?: string;
+  break_hours?: number;
+  overtime_hours?: number;
+  user_id?: string;
+  company_id?: string;
+};
 
 export default function TimesheetsPage() {
-  const router = useRouter()
-  const [isLoading, setIsLoading] = useState(true)
-  const [user, setUser] = useState<any>(null)
-  const [profile, setProfile] = useState<any>(null)
-  const [timesheets, setTimesheets] = useState<TimesheetEntry[]>([])
+  const router = useRouter();
+  const [isLoading, setIsLoading] = useState(true);
+  const [user, setUser] = useState<any>(null);
+  const [profile, setProfile] = useState<any>(null);
+  const [timesheets, setTimesheets] = useState<TimesheetEntry[]>([]);
+
 
   const fetchTimesheets = useCallback(async (userId: string, companyId: string) => {
-    const supabase = createClient()
-    const { data, error } = await supabase
-      .from('timesheets')
-      .select('*')
-      .or(`user_id.eq.${userId},company_id.eq.${companyId}`)
-      .order('date', { ascending: false })
+    console.log('Fetching timesheets for userId:', userId, 'companyId:', companyId);
     
-    if (!error && data) {
-      setTimesheets(data)
+    // Load from Supabase
+    const supabase = createClient()
+    try {
+      // First try to get timesheets for the user
+      let { data, error } = await supabase
+        .from('timesheets')
+        .select('*')
+        .eq('user_id', userId)
+        .order('date', { ascending: false });
+      
+      // If no timesheets found for user and companyId is provided, try getting by company
+      if ((!data || data.length === 0) && companyId) {
+        console.log('No timesheets found for user, trying company ID:', companyId);
+        const companyResponse = await supabase
+          .from('timesheets')
+          .select('*')
+          .eq('company_id', companyId)
+          .order('date', { ascending: false });
+        
+        if (companyResponse.data) {
+          data = companyResponse.data;
+          error = companyResponse.error;
+        }
+      }
+      
+      if (error) {
+        console.error('Supabase error:', error);
+        throw error;
+      }
+      
+      console.log('Fetched timesheets:', data);
+      setTimesheets(data || []);
+    } catch (err) {
+      console.error('Error in fetchTimesheets:', err);
+      setTimesheets([]);
+    } finally {
+      setIsLoading(false);
     }
-    setIsLoading(false)
   }, [])
 
   useEffect(() => {
-    // Check for mock user in localStorage
-    const mockUser = localStorage.getItem('mockUser')
-    const mockProfile = localStorage.getItem('mockProfile')
+    let mounted = true;
+    let channel: any = null;
 
-    if (mockUser && mockProfile) {
-      const parsedUser = JSON.parse(mockUser)
-      const parsedProfile = JSON.parse(mockProfile)
+    const checkAuth = async () => {
+      const supabase = createClient();
+      const { data: { user }, error } = await supabase.auth.getUser();
       
-      setUser(parsedUser)
-      setProfile(parsedProfile)
-      
-      // Load actual mock timesheet data from localStorage
-      const loadMockTimesheets = () => {
-        const storedTimesheets = localStorage.getItem('mockTimesheets')
-        if (storedTimesheets) {
-          const allTimesheets = JSON.parse(storedTimesheets)
-          // Filter timesheets for current user
-          const userTimesheets = allTimesheets.filter((ts: any) => ts.user_id === parsedUser.id)
-          setTimesheets(userTimesheets)
-        } else {
-          setTimesheets([])
-        }
-        setIsLoading(false)
+      if (error || !user) {
+        router.push('/auth/login');
+        return;
       }
-      
-      loadMockTimesheets()
-      
-      // Listen for timesheet updates
-      const handleTimesheetUpdate = () => {
-        loadMockTimesheets()
-      }
-      
-      window.addEventListener('timesheetUpdated', handleTimesheetUpdate)
-      
-      return () => {
-        window.removeEventListener('timesheetUpdated', handleTimesheetUpdate)
-      }
-    } else {
-      // Handle real authentication
-      const checkAuth = async () => {
-        const supabase = createClient()
-        const { data: { user }, error } = await supabase.auth.getUser()
-        
-        if (error || !user) {
-          router.push('/auth/login')
-          return
-        }
 
+      try {
         // Get user profile
-        const { data: profile } = await supabase
+        const { data: profile, error: profileError } = await supabase
           .from('profiles')
           .select('*')
           .eq('id', user.id)
-          .single()
+          .single();
 
-        if (!profile) {
-          router.push('/auth/login')
-          return
+        if (profileError || !profile) {
+          router.push('/auth/login');
+          return;
         }
 
-        setUser(user)
-        setProfile(profile)
+        if (!mounted) return;
+
+        console.log('Using real user:', user);
+        console.log('Using real profile:', profile);
+
+        setUser(user);
+        setProfile(profile);
         
         // Initial fetch
-        await fetchTimesheets(user.id, profile.company_id)
+        await fetchTimesheets(user.id, profile.company_id);
         
         // Set up real-time subscription
-        const unsubscribe = subscribeToTimesheets(profile.company_id, (payload) => {
-          console.log('Timesheet change received:', payload)
-          fetchTimesheets(user.id, profile.company_id)
-        })
+        channel = supabase
+          .channel('timesheets-page-changes')
+          .on('postgres_changes', {
+            event: '*',
+            schema: 'public',
+            table: 'timesheets',
+            filter: `user_id=eq.${user.id}`,
+          }, (payload) => {
+            console.log('Timesheet change received:', payload);
+            fetchTimesheets(user.id, profile.company_id);
+          })
+          .subscribe();
 
-        return () => {
-          unsubscribe()
+      } catch (err) {
+        console.error('Error in auth check:', err);
+        if (mounted) {
+          router.push('/auth/login');
         }
       }
+    };
 
-      const cleanup = checkAuth()
-      return () => {
-        cleanup.then(fn => fn && fn())
+    checkAuth();
+
+    // Cleanup function
+    return () => {
+      mounted = false;
+      if (channel) {
+        const supabase = createClient();
+        supabase.removeChannel(channel);
       }
-    }
-  }, [router, fetchTimesheets])
+    };
+  }, [router, fetchTimesheets]);
 
   const getStatusBadge = (status: string) => {
     const statusClasses = {
@@ -152,90 +165,87 @@ export default function TimesheetsPage() {
   }
 
   if (!user || !profile) {
-    return null
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gray-50">
+        <p>Please log in to view timesheets.</p>
+      </div>
+    )
   }
 
   return (
     <div className="min-h-screen bg-gray-50">
       <DashboardHeader user={user} profile={profile} />
-
       <main className="container mx-auto px-4 py-8">
-        <div className="bg-white p-6 rounded-lg shadow">
-          <div className="flex justify-between items-center mb-6">
-            <h1 className="text-2xl font-bold">My Timesheets</h1>
+        <div className="flex justify-between items-center mb-8">
+          <h1 className="text-2xl font-bold text-gray-900">Timesheets</h1>
+          <button
+            onClick={() => router.push('/dashboard')}
+            className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md shadow-sm text-white bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500"
+          >
+            Fill Weekly Timesheet
+          </button>
+        </div>
+        
+        {timesheets.length === 0 ? (
+          <div className="bg-white rounded-lg shadow p-6 text-center">
+            <p className="text-gray-500">No timesheets found. Create your first timesheet to get started.</p>
             <button
               onClick={() => router.push('/dashboard')}
-              className="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 transition-colors"
+              className="mt-4 inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md shadow-sm text-white bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500"
             >
-              Add New Timesheet
+              Fill Weekly Timesheet
             </button>
           </div>
-          
-          <div className="overflow-x-auto">
-            <table className="min-w-full divide-y divide-gray-200">
-              <thead className="bg-gray-50">
-                <tr>
-                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Date</th>
-                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Hours Worked</th>
-                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Description</th>
-                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Status</th>
-                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="bg-white divide-y divide-gray-200">
-                {timesheets.map((timesheet) => (
-                  <tr key={timesheet.id} className="hover:bg-gray-50">
-                    <td className="px-6 py-4 whitespace-nowrap">
-                      <div className="text-sm font-medium text-gray-900">
-                        {format(new Date(timesheet.date), 'MMM d, yyyy')}
-                      </div>
-                      <div className="text-sm text-gray-500">
-                        {format(new Date(timesheet.date), 'EEEE')}
-                      </div>
-                    </td>
-                    <td className="px-6 py-4 whitespace-nowrap">
-                      <div className="text-sm text-gray-900">
-                        {timesheet.hours_worked}h worked
-                        {timesheet.overtime_hours && timesheet.overtime_hours > 0 && (
-                          <span className="text-orange-600 ml-2">+{timesheet.overtime_hours}h overtime</span>
-                        )}
-                      </div>
-                    </td>
-                    <td className="px-6 py-4">
-                      <div className="text-sm text-gray-900 line-clamp-2">
-                        {timesheet.description || 'No description'}
-                      </div>
-                    </td>
-                    <td className="px-6 py-4 whitespace-nowrap">
-                      {getStatusBadge(timesheet.status)}
-                    </td>
-                    <td className="px-6 py-4 whitespace-nowrap text-sm font-medium">
-                      {timesheet.status === 'draft' && (
-                        <button 
-                          onClick={() => router.push('/dashboard')}
+        ) : (
+          <div className="bg-white rounded-lg shadow overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="min-w-full divide-y divide-gray-200">
+                <thead className="bg-gray-50">
+                  <tr>
+                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Date</th>
+                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Hours</th>
+                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Status</th>
+                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="bg-white divide-y divide-gray-200">
+                  {timesheets.map((timesheet) => (
+                    <tr key={timesheet.id} className="hover:bg-gray-50">
+                      <td className="px-6 py-4 whitespace-nowrap">
+                        <div className="text-sm font-medium text-gray-900">
+                          {format(new Date(timesheet.date), 'MMM d, yyyy')}
+                        </div>
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap">
+                        <div className="text-sm text-gray-900">{timesheet.hours_worked || 0} hours</div>
+                        {timesheet.overtime_hours ? (
+                          <div className="text-xs text-gray-500">+{timesheet.overtime_hours} overtime</div>
+                        ) : null}
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap">
+                        {getStatusBadge(timesheet.status)}
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
+                        <button
+                          onClick={() => router.push(`/timesheets/${timesheet.id}`)}
+                          className="text-blue-600 hover:text-blue-900 mr-4"
+                        >
+                          View
+                        </button>
+                        <button
+                          onClick={() => router.push(`/timesheets/${timesheet.id}/edit`)}
                           className="text-indigo-600 hover:text-indigo-900"
                         >
                           Edit
                         </button>
-                      )}
-                      {timesheet.status !== 'draft' && (
-                        <span className="text-gray-400 text-xs">View only</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-                
-                {timesheets.length === 0 && (
-                  <tr>
-                    <td colSpan={5} className="px-6 py-4 text-center text-sm text-gray-500">
-                      No timesheets found. <button onClick={() => router.push('/dashboard')} className="text-blue-600 hover:text-blue-800">Create your first timesheet</button>
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
-        </div>
+        )}
       </main>
     </div>
   )

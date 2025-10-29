@@ -19,52 +19,94 @@ export function RecentTimesheets({ userId, companyId }: RecentTimesheetsProps) {
   const supabase = createClient()
 
   const loadRecentTimesheets = async () => {
-    const mockUser = localStorage.getItem('mockUser')
-    
-    if (mockUser) {
-      // Load from localStorage for mock user
-      const mockTimesheets = JSON.parse(localStorage.getItem('mockTimesheets') || '[]')
-      const userTimesheets = mockTimesheets
-        .filter((ts: any) => ts.user_id === userId)
-        .sort((a: any, b: any) => new Date(b.date).getTime() - new Date(a.date).getTime())
-        .slice(0, 5)
+    console.log('Loading recent timesheets for user:', userId, 'company:', companyId);
+    try {
+      setIsLoading(true)
       
-      setTimesheets(userTimesheets)
-      setIsLoading(false)
-    } else if (companyId) {
-      // Real Supabase query
-      const { data, error } = await supabase
+      // First, try to get user's own timesheets
+      const { data: userData, error: userError } = await supabase
         .from("timesheets")
         .select("*")
-        .or(`user_id.eq.${userId},company_id.eq.${companyId}`)
+        .eq('user_id', userId)
         .order("date", { ascending: false })
         .limit(5)
-
-      if (data) {
-        setTimesheets(data)
+      
+      if (userError) {
+        console.error('Error loading user timesheets:', userError);
+        throw userError;
       }
+      
+      console.log('User timesheets:', userData);
+      
+      // Then try to get company timesheets if companyId is provided
+      let companyTimesheets = [];
+      if (companyId) {
+        const { data: companyData, error: companyError } = await supabase
+          .from("timesheets")
+          .select("*")
+          .eq('company_id', companyId)
+          .order("date", { ascending: false })
+          .limit(5)
+        
+        if (companyError) {
+          console.error('Error loading company timesheets:', companyError);
+          // Don't throw here, we'll continue with user's timesheets
+        } else {
+          console.log('Company timesheets:', companyData);
+          companyTimesheets = companyData || [];
+        }
+      }
+      
+      // Combine and deduplicate timesheets
+      const allTimesheets = [...(userData || []), ...companyTimesheets];
+      const uniqueTimesheets = Array.from(new Map(
+        allTimesheets.map(timesheet => [timesheet.id, timesheet])
+      ).values());
+      
+      console.log('All unique timesheets:', uniqueTimesheets);
+      setTimesheets(uniqueTimesheets)
+    } catch (error) {
+      console.error('Error loading timesheets:', error)
+      // Optionally handle error state here
+    } finally {
       setIsLoading(false)
     }
   }
 
   // Handle timesheet updates
   const handleTimesheetUpdate = (event: Event) => {
-    const customEvent = event as CustomEvent
-    const updatedTimesheet = customEvent.detail
-    
-    if (updatedTimesheet.user_id === userId) {
-      loadRecentTimesheets()
+    try {
+      const customEvent = event as CustomEvent
+      const updatedTimesheet = customEvent.detail
+      
+      console.log('Timesheet update received:', updatedTimesheet)
+      
+      // If no detail provided, just refresh the list
+      if (!updatedTimesheet) {
+        console.log('Refreshing timesheets list (no detail provided)...')
+        loadRecentTimesheets()
+        return
+      }
+      
+      // If the update is from the current user or from the same company, refresh the list
+      if (updatedTimesheet.user_id === userId || 
+          (companyId && updatedTimesheet.company_id === companyId)) {
+        console.log('Refreshing timesheets list due to update...')
+        loadRecentTimesheets()
+      }
+    } catch (error) {
+      console.error('Error handling timesheet update:', error)
     }
   }
 
   useEffect(() => {
     loadRecentTimesheets()
     
-    // Listen for timesheet updates
-    window.addEventListener('timesheetUpdated', handleTimesheetUpdate)
+    // Listen for timesheet updates with the correct event name
+    window.addEventListener('timesheet-updated', handleTimesheetUpdate)
     
     return () => {
-      window.removeEventListener('timesheetUpdated', handleTimesheetUpdate)
+      window.removeEventListener('timesheet-updated', handleTimesheetUpdate)
     }
   }, [userId, companyId])
 
