@@ -62,8 +62,19 @@ export function AdminStats({ companyId }: AdminStatsProps) {
         setIsLoading(false)
       } else {
         // Real Supabase queries
+        console.log("Loading admin stats for company_id:", companyId)
+        
         // Get total employees
-        const { data: employees } = await supabase.from("profiles").select("id, is_active").eq("company_id", companyId)
+        const { data: employees, error: empError } = await supabase
+          .from("profiles")
+          .select("id, is_active, email, first_name, last_name")
+          .eq("company_id", companyId)
+
+        if (empError) {
+          console.error("Error loading employees:", empError)
+        } else {
+          console.log(`Found ${employees?.length || 0} employees:`, employees)
+        }
 
         // Get pending approvals
         const { data: pending } = await supabase
@@ -71,6 +82,8 @@ export function AdminStats({ companyId }: AdminStatsProps) {
           .select("id")
           .eq("company_id", companyId)
           .eq("status", "submitted")
+
+        console.log(`Found ${pending?.length || 0} pending timesheets`)
 
         // Get approved timesheets this month
         const { data: approved } = await supabase
@@ -81,7 +94,7 @@ export function AdminStats({ companyId }: AdminStatsProps) {
           .gte("date", startOfMonth.toISOString().split("T")[0])
 
         const totalEmployees = employees?.length || 0
-        const activeEmployees = employees?.filter((emp: any) => emp.is_active).length || 0
+        const activeEmployees = employees?.filter((emp: any) => emp.is_active !== false).length || 0
         const pendingApprovals = pending?.length || 0
         const approvedThisMonth = approved?.length || 0
         const totalHoursThisMonth = approved?.reduce((sum: number, entry: any) => sum + (entry.hours_worked || 0), 0) || 0

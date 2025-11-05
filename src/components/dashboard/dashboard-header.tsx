@@ -17,6 +17,7 @@ import Link from "next/link"
 const navigation = [
   { name: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
   { name: 'Timesheets', href: '/timesheets', icon: Clock },
+  { name: 'Leave', href: '/leave', icon: Clock },
   { name: 'Reports', href: '/reports', icon: BarChart },
   { name: 'Admin', href: '/admin', icon: Users },
 ]

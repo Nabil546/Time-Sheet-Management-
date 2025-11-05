@@ -54,6 +54,13 @@ export function AdminHeader({ user, profile }: AdminHeaderProps) {
               Timesheets
             </Link>
             <Link
+              href="/admin/leave-requests"
+              className="text-sm font-medium text-gray-700 hover:text-blue-600 flex items-center gap-1"
+            >
+              <Calendar className="w-4 h-4" />
+              Leave Requests
+            </Link>
+            <Link
               href="/admin/reports"
               className="text-sm font-medium text-gray-700 hover:text-blue-600 flex items-center gap-1"
             >

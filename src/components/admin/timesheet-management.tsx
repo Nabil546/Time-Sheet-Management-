@@ -48,24 +48,39 @@ export function TimesheetManagement({ companyId, adminId }: TimesheetManagementP
   }, [timesheets, searchTerm, statusFilter, dateFilter])
 
   const loadTimesheets = async () => {
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from("timesheets")
-      .select(`
-        *,
-        profiles (
-          first_name,
-          last_name,
-          department,
-          employee_id
-        )
-      `)
+      .select("*")
       .eq("company_id", companyId)
       .order("date", { ascending: false })
 
-    if (data) {
-      setTimesheets(data)
-      calculateStats(data)
+    if (error) {
+      console.error("Error loading timesheets:", error)
+      setIsLoading(false)
+      return
     }
+
+    let timesheets = data || []
+
+    // Enrich with profile data if available
+    if (timesheets.length > 0) {
+      const userIds = [...new Set(timesheets.map(t => t.user_id))]
+      const { data: profiles } = await supabase
+        .from("profiles")
+        .select("id, first_name, last_name, department, employee_id")
+        .in("id", userIds)
+      
+      if (profiles) {
+        const profileMap = new Map(profiles.map(p => [p.id, p]))
+        timesheets = timesheets.map(t => ({
+          ...t,
+          profiles: profileMap.get(t.user_id) || null
+        }))
+      }
+    }
+
+    setTimesheets(timesheets)
+    calculateStats(timesheets)
     setIsLoading(false)
   }
 

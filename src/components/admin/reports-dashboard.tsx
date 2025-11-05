@@ -78,24 +78,42 @@ export function ReportsDashboard({ companyId }: ReportsDashboardProps) {
       // Load from Supabase for real users
       const { data, error } = await supabase
         .from("timesheets")
-        .select(`
-          *,
-          profiles (
-            first_name,
-            last_name,
-            department
-          )
-        `)
+        .select("*")
         .eq("company_id", companyId)
         .gte("date", format(startDate, "yyyy-MM-dd"))
         .lte("date", format(endDate, "yyyy-MM-dd"))
+        .order("date", { ascending: true })
       
       if (error) {
         console.error("Error loading timesheets:", error)
+        setReportData({
+          hoursOverTime: [],
+          statusDistribution: [],
+          departmentStats: [],
+          employeeStats: [],
+        })
+        setIsLoading(false)
         return
       }
       
       timesheets = data || []
+      
+      // If we have timesheets, try to enrich with profile data
+      if (timesheets.length > 0) {
+        const userIds = [...new Set(timesheets.map(t => t.user_id))]
+        const { data: profiles } = await supabase
+          .from("profiles")
+          .select("id, first_name, last_name, department")
+          .in("id", userIds)
+        
+        if (profiles) {
+          const profileMap = new Map(profiles.map(p => [p.id, p]))
+          timesheets = timesheets.map(t => ({
+            ...t,
+            profiles: profileMap.get(t.user_id) || null
+          }))
+        }
+      }
     }
 
     if (timesheets) {

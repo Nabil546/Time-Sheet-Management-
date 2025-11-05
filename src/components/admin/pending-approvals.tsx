@@ -114,21 +114,13 @@ export function PendingApprovals({ companyId, adminId }: PendingApprovalsProps) 
         console.log('Fetching pending timesheets for company:', companyId, 'adminId:', adminId);
         
         try {
-          let query = supabase
+          // Simplified query - just get all submitted timesheets for this company
+          const { data: timesheetsData, error: timesheetsError } = await supabase
             .from('timesheets')
             .select('*')
-            .eq('status', 'submitted');
-            
-          // Include timesheets with null company_id or matching company_id
-          if (companyId) {
-            query = query.or(`company_id.eq.${companyId},company_id.is.null`);
-          } else {
-            // If no companyId is provided, include all submitted timesheets
-            query = query.is('company_id', null);
-          }
-          
-          const { data: timesheetsData, error: timesheetsError } = await query
-            .order('submitted_at', { ascending: false });
+            .eq('status', 'submitted')
+            .eq('company_id', companyId)
+            .order('date', { ascending: false });
           
           console.log('Timesheets query results:', { 
             data: timesheetsData, 
@@ -187,6 +179,7 @@ export function PendingApprovals({ companyId, adminId }: PendingApprovalsProps) 
           // If no timesheets, set empty array and return
           if (!timesheetsData || timesheetsData.length === 0) {
             console.log('No submitted timesheets found for company:', companyId);
+            
             // Let's check if there are any timesheets at all for this company
             const { data: allCompanyTimesheets } = await supabase
               .from('timesheets')
@@ -194,6 +187,22 @@ export function PendingApprovals({ companyId, adminId }: PendingApprovalsProps) 
               .eq('company_id', companyId);
             
             console.log('All timesheets for company:', allCompanyTimesheets);
+            
+            // Check for timesheets with different statuses
+            const { data: allStatuses } = await supabase
+              .from('timesheets')
+              .select('status, company_id, user_id, date')
+              .eq('company_id', companyId);
+            
+            console.log('All timesheets by status:', allStatuses);
+            
+            // Check if there are submitted timesheets with different company_id
+            const { data: allSubmitted } = await supabase
+              .from('timesheets')
+              .select('*, user_id')
+              .eq('status', 'submitted');
+            
+            console.log('All submitted timesheets (any company):', allSubmitted);
             
             setPendingTimesheets([]);
             return;

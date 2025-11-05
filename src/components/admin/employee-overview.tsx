@@ -70,34 +70,45 @@ export function EmployeeOverview({ companyId }: EmployeeOverviewProps) {
         setEmployees([mockEmployee])
         setIsLoading(false)
       } else {
-        // Get employees with their recent timesheet activity
-        const { data } = await supabase
+        console.log("Loading employees for company_id:", companyId)
+        
+        // Get all employees for this company
+        const { data: employeesData, error: employeesError } = await supabase
           .from("profiles")
-          .select(`
-            *,
-            timesheets (
-              id,
-              date,
-              hours_worked,
-              status
-            )
-          `)
+          .select("*")
           .eq("company_id", companyId)
-          .eq("role", "employee")
-          .order("first_name", { ascending: true })
 
-        if (data) {
-          // Calculate recent activity for each employee
-          const employeesWithStats = (data as Employee[]).map((employee: Employee) => {
-            const recentTimesheets = employee.timesheets?.slice(-7) || [];
-            const totalHours = recentTimesheets.reduce((sum, ts) => sum + (ts.hours_worked || 0), 0);
-            const pendingCount = recentTimesheets.filter(ts => ts.status === "submitted").length;
+        if (employeesError) {
+          console.error("Error loading employees:", employeesError)
+          setIsLoading(false)
+          return
+        }
+
+        console.log(`Found ${employeesData?.length || 0} employees:`, employeesData)
+
+        if (employeesData && employeesData.length > 0) {
+          // Get timesheets for all employees
+          const employeeIds = employeesData.map(e => e.id)
+          const { data: timesheetsData } = await supabase
+            .from("timesheets")
+            .select("*")
+            .in("user_id", employeeIds)
+            .order("date", { ascending: false })
+
+          console.log(`Found ${timesheetsData?.length || 0} timesheets`)
+
+          // Map timesheets to employees
+          const employeesWithStats = employeesData.map((employee) => {
+            const employeeTimesheets = timesheetsData?.filter(ts => ts.user_id === employee.id) || []
+            const recentTimesheets = employeeTimesheets.slice(0, 7)
+            const totalHours = recentTimesheets.reduce((sum, ts) => sum + (ts.hours_worked || 0), 0)
+            const pendingCount = recentTimesheets.filter(ts => ts.status === "submitted").length
 
             return {
               ...employee,
               recentHours: totalHours,
               pendingTimesheets: pendingCount,
-              lastSubmission: recentTimesheets.length > 0 ? recentTimesheets[recentTimesheets.length - 1].date : null,
+              lastSubmission: recentTimesheets.length > 0 ? recentTimesheets[0].date : null,
             } as EmployeeWithStats
           })
 

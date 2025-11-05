@@ -35,7 +35,7 @@ export default function WeeklyTimesheetPage() {
       }
 
       try {
-        const { data: profile, error: profileError } = await supabase
+        const { data: profileData, error: profileError } = await supabase
           .from('profiles')
           .select(`
             *,
@@ -47,13 +47,14 @@ export default function WeeklyTimesheetPage() {
           .eq('id', user.id)
           .single()
 
-        if (profileError || !profile) {
+        if (profileError || !profileData) {
+          console.error('Profile fetch error:', profileError)
           router.push('/auth/login')
           return
         }
 
         setUser(user)
-        setProfile(profile as Profile)
+        setProfile(profileData as Profile)
       } catch (err) {
         console.error('Error in auth check:', err)
         router.push('/auth/login')
@@ -65,6 +66,7 @@ export default function WeeklyTimesheetPage() {
     checkAuth()
   }, [router])
 
+  // Loading state
   if (isLoading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gray-50">
@@ -73,10 +75,11 @@ export default function WeeklyTimesheetPage() {
     )
   }
 
+  // Not authenticated
   if (!user || !profile) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gray-50">
-        <p>Please log in to view timesheets.</p>
+        <p className="text-gray-600">Please log in to view timesheets.</p>
       </div>
     )
   }
@@ -90,7 +93,12 @@ export default function WeeklyTimesheetPage() {
           <p className="text-gray-600 mt-1">Fill your timesheet for the entire week</p>
         </div>
         
-        <WeeklyTimesheetEntry userId={profile.id} companyId={profile.company_id} />
+        {/* THIS IS THE KEY: userName={profile.email} */}
+        <WeeklyTimesheetEntry 
+          userId={profile.id} 
+          companyId={profile.company_id}
+          userName={profile.email}   // DYNAMIC: "Syeth" from "nabil.syeth@creospan.com"
+        />
       </main>
     </div>
   )

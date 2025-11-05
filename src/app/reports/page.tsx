@@ -3,54 +3,68 @@
 import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { DashboardHeader } from '@/components/dashboard/dashboard-header'
+import { ReportsDashboardContent } from '@/components/reports/reports-dashboard-content'
+import { createClient } from '@/lib/supabase/client'
+
+type Profile = {
+  id: string
+  company_id: string
+  first_name: string | null
+  last_name: string | null
+  email: string
+  role: string
+  companies: {
+    name: string
+    domain: string
+  } | null
+}
 
 export default function ReportsPage() {
   const router = useRouter()
   const [isLoading, setIsLoading] = useState(true)
   const [user, setUser] = useState<any>(null)
-  const [profile, setProfile] = useState<any>(null)
+  const [profile, setProfile] = useState<Profile | null>(null)
 
   useEffect(() => {
-    // Check for mock user in localStorage
-    const mockUser = localStorage.getItem('mockUser')
-    const mockProfile = localStorage.getItem('mockProfile')
+    const checkAuth = async () => {
+      const supabase = createClient()
+      const { data: { user }, error } = await supabase.auth.getUser()
+      
+      if (error || !user) {
+        router.push('/auth/login')
+        return
+      }
 
-    if (mockUser && mockProfile) {
-      setUser(JSON.parse(mockUser))
-      setProfile(JSON.parse(mockProfile))
-      setIsLoading(false)
-    } else {
-      // Handle real authentication
-      const checkAuth = async () => {
-        const { createClient } = await import('@/lib/supabase/client')
-        const supabase = createClient()
-        
-        const { data: { user }, error } = await supabase.auth.getUser()
-        
-        if (error || !user) {
-          router.push('/auth/login')
-          return
-        }
-
-        // Get user profile
-        const { data: profile } = await supabase
+      try {
+        const { data: profileData, error: profileError } = await supabase
           .from('profiles')
-          .select('*')
+          .select(`
+            *,
+            companies (
+              name,
+              domain
+            )
+          `)
           .eq('id', user.id)
           .single()
 
-        if (!profile) {
+        if (profileError || !profileData) {
+          console.error('Profile fetch error:', profileError)
           router.push('/auth/login')
           return
         }
 
         setUser(user)
-        setProfile(profile)
+        setProfile(profileData as Profile)
+      } catch (err) {
+        console.error('Error in auth check:', err)
+        router.push('/auth/login')
+      } finally {
         setIsLoading(false)
       }
-
-      checkAuth()
     }
+
+    checkAuth()
   }, [router])
 
   if (isLoading) {
@@ -62,28 +76,18 @@ export default function ReportsPage() {
   }
 
   if (!user || !profile) {
-    return null
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gray-50">
+        <p className="text-gray-600">Please log in to view reports.</p>
+      </div>
+    )
   }
 
   return (
     <div className="min-h-screen bg-gray-50">
       <DashboardHeader user={user} profile={profile} />
-
       <main className="container mx-auto px-4 py-8">
-        <div className="bg-white p-6 rounded-lg shadow">
-          <h1 className="text-2xl font-bold mb-6">Reports</h1>
-          <p className="text-gray-600">Reports dashboard will be available here.</p>
-          
-          <div className="mt-6 p-4 border rounded-lg bg-gray-50">
-            <h2 className="text-lg font-semibold mb-2">Available Reports</h2>
-            <ul className="list-disc pl-5 space-y-2">
-              <li>Weekly Timesheet Summary</li>
-              <li>Monthly Hours Report</li>
-              <li>Overtime Analysis</li>
-              <li>Project Time Allocation</li>
-            </ul>
-          </div>
-        </div>
+        <ReportsDashboardContent userId={profile.id} companyId={profile.company_id} />
       </main>
     </div>
   )
