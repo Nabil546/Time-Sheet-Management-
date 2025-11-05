@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { useState } from "react"
@@ -15,10 +16,25 @@ export default function SignUpPage() {
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
   const [confirmPassword, setConfirmPassword] = useState("")
+  const [selectedCompany, setSelectedCompany] = useState("hertz")
   const [error, setError] = useState<string | null>(null)
   const [successMessage, setSuccessMessage] = useState<string | null>(null)
   const [isLoading, setIsLoading] = useState(false)
   const router = useRouter()
+
+  // Company configurations
+  const companies = {
+    hertz: {
+      id: '7a26a9d2-93b6-4518-9d0a-1da67aee0f85',
+      name: 'Hertz',
+      domain: 'hertz.com'
+    },
+    creospan: {
+      id: 'creospan-company-id', // You'll need to get the actual Creospan company_id
+      name: 'Creospan',
+      domain: 'creospan.com'
+    }
+  }
 
   const handleSignUp = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -47,31 +63,20 @@ export default function SignUpPage() {
       if (signUpError) throw signUpError;
 
       if (data.user) {
-        // First, create a company for the user
-        const { data: companyData, error: companyError } = await supabase
-          .from('companies')
-          .insert([
-            {
-              name: 'My Company',
-              created_by: data.user.id
-            }
-          ])
-          .select('id')
-          .single();
+        // Get the selected company configuration
+        const companyConfig = companies[selectedCompany as keyof typeof companies];
 
-        if (companyError) throw companyError;
-
-        // Create a profile for the user with the new company
+        // Create a profile for the user with the selected company
         const { error: profileError } = await supabase
           .from('profiles')
           .insert([
             {
               id: data.user.id,
-              company_id: companyData.id,
+              company_id: companyConfig.id,
               email: email,
               first_name: '',
               last_name: '',
-              role: 'admin',
+              role: 'employee', // Default to employee role
               is_active: true
             }
           ]);
@@ -122,6 +127,32 @@ export default function SignUpPage() {
                   onChange={(e) => setEmail(e.target.value)}
                   className="h-11"
                 />
+              </div>
+
+              <div className="space-y-2">
+                <Label htmlFor="company" className="text-sm font-medium text-gray-700">
+                  Company *
+                </Label>
+                <Select value={selectedCompany} onValueChange={setSelectedCompany}>
+                  <SelectTrigger className="h-11">
+                    <SelectValue placeholder="Select your company" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="hertz">
+                      <div className="flex items-center gap-2">
+                        <div className="w-2 h-2 rounded-full bg-blue-600"></div>
+                        Hertz
+                      </div>
+                    </SelectItem>
+                    <SelectItem value="creospan">
+                      <div className="flex items-center gap-2">
+                        <div className="w-2 h-2 rounded-full bg-purple-600"></div>
+                        Creospan
+                      </div>
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+                <p className="text-xs text-gray-500">Select the company you work for</p>
               </div>
 
               <div className="space-y-2">

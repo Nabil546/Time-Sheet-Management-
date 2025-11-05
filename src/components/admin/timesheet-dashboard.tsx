@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useEffect } from "react"
+import { useState, useEffect, useCallback } from "react"
 import { createClient } from "@/lib/supabase/client"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
@@ -41,37 +41,15 @@ export function TimesheetDashboard({ companyId, adminId }: TimesheetDashboardPro
 
   const MOCK_TIMESHEET_KEY = 'mockTimesheets'
 
-  useEffect(() => {
-    loadTimesheets()
-    
-    // Listen for timesheet updates
-    const handleTimesheetUpdate = () => {
-      loadTimesheets()
-    }
-    
-    window.addEventListener('timesheetUpdated', handleTimesheetUpdate)
-    
-    return () => {
-      window.removeEventListener('timesheetUpdated', handleTimesheetUpdate)
-    }
-  }, [companyId])
-
-  useEffect(() => {
-    applyFilters()
-  }, [timesheets, searchTerm, statusFilter, dateFilter])
-
-  const loadTimesheets = async () => {
+  // Load timesheets
+  const loadTimesheets = useCallback(async () => {
     try {
-      // Check if we're using mock data
       const mockUser = localStorage.getItem('mockUser')
-      
+
       if (mockUser) {
-        // Load from localStorage for mock user
         const mockTimesheets = JSON.parse(localStorage.getItem(MOCK_TIMESHEET_KEY) || '[]')
-        
-        // For mock data, we need to add profile information
-        const enrichedTimesheets = mockTimesheets.map((timesheet: any) => ({
-          ...timesheet,
+        const enriched = mockTimesheets.map((t: any) => ({
+          ...t,
           profiles: {
             first_name: "Test",
             last_name: "User",
@@ -79,36 +57,88 @@ export function TimesheetDashboard({ companyId, adminId }: TimesheetDashboardPro
             employee_id: "EMP001"
           }
         }))
-        
-        setTimesheets(enrichedTimesheets)
-        calculateStats(enrichedTimesheets)
+        setTimesheets(enriched)
+        calculateStats(enriched)
       } else {
-        // Real Supabase call
-        const { data } = await supabase
+        const { data, error } = await supabase
           .from("timesheets")
-          .select(`
-            *,
-            profiles (
-              first_name,
-              last_name,
-              department,
-              employee_id
-            )
-          `)
+          .select("*")
           .eq("company_id", companyId)
           .order("date", { ascending: false })
 
-        if (data) {
-          setTimesheets(data)
-          calculateStats(data)
+        if (error) throw error
+        
+        let timesheets = data || []
+        
+        // Enrich with profile data if available
+        if (timesheets.length > 0) {
+          const userIds = [...new Set(timesheets.map(t => t.user_id))]
+          const { data: profiles } = await supabase
+            .from("profiles")
+            .select("id, first_name, last_name, department, employee_id")
+            .in("id", userIds)
+          
+          if (profiles) {
+            const profileMap = new Map(profiles.map(p => [p.id, p]))
+            timesheets = timesheets.map(t => ({
+              ...t,
+              profiles: profileMap.get(t.user_id) || null
+            }))
+          }
         }
+        
+        setTimesheets(timesheets)
+        calculateStats(timesheets)
       }
     } catch (error) {
       console.error("Error loading timesheets:", error)
+    } finally {
+      setIsLoading(false)
     }
-    
-    setIsLoading(false)
-  }
+  }, [companyId, supabase])
+
+  // Initial load
+  useEffect(() => {
+    loadTimesheets()
+  }, [loadTimesheets])
+
+  // Real-time subscription
+  useEffect(() => {
+    const mockUser = localStorage.getItem('mockUser')
+    if (mockUser) return // Skip real-time for mock
+
+    const channel = supabase
+      .channel('timesheets-changes')
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'timesheets',
+          filter: `company_id=eq.${companyId}`
+        },
+        () => {
+          loadTimesheets()
+        }
+      )
+      .subscribe()
+
+    return () => {
+      supabase.removeChannel(channel)
+    }
+  }, [companyId, supabase, loadTimesheets])
+
+  // Listen to custom event from employee submit
+  useEffect(() => {
+    const handleUpdate = () => loadTimesheets()
+    window.addEventListener('timesheet-updated', handleUpdate)
+    return () => window.removeEventListener('timesheet-updated', handleUpdate)
+  }, [loadTimesheets])
+
+  // Filters
+  useEffect(() => {
+    applyFilters()
+  }, [timesheets, searchTerm, statusFilter, dateFilter])
 
   const calculateStats = (data: any[]) => {
     const stats = {
@@ -124,77 +154,51 @@ export function TimesheetDashboard({ companyId, adminId }: TimesheetDashboardPro
   const applyFilters = () => {
     let filtered = [...timesheets]
 
-    // Search filter
     if (searchTerm) {
       filtered = filtered.filter(
         (t) =>
-          t.profiles?.first_name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-          t.profiles?.last_name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+          `${t.profiles?.first_name} ${t.profiles?.last_name}`.toLowerCase().includes(searchTerm.toLowerCase()) ||
           t.profiles?.employee_id?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-          t.description?.toLowerCase().includes(searchTerm.toLowerCase()),
+          t.description?.toLowerCase().includes(searchTerm.toLowerCase())
       )
     }
 
-    // Status filter
     if (statusFilter !== "all") {
       filtered = filtered.filter((t) => t.status === statusFilter)
     }
 
-    // Date filter
     if (dateFilter !== "all") {
       const now = new Date()
-      let startDate: Date
-      let endDate: Date
-
+      let startDate: Date, endDate: Date
       switch (dateFilter) {
-        case "today":
-          startDate = endDate = now
-          break
-        case "week":
-          startDate = startOfWeek(now)
-          endDate = endOfWeek(now)
-          break
-        case "month":
-          startDate = startOfMonth(now)
-          endDate = endOfMonth(now)
-          break
-        default:
-          startDate = new Date(0)
-          endDate = new Date()
+        case "today": startDate = endDate = now; break
+        case "week": startDate = startOfWeek(now); endDate = endOfWeek(now); break
+        case "month": startDate = startOfMonth(now); endDate = endOfMonth(now); break
+        default: startDate = new Date(0); endDate = new Date()
       }
-
       filtered = filtered.filter((t) => {
-        const timesheetDate = new Date(t.date)
-        return timesheetDate >= startDate && timesheetDate <= endDate
+        const d = new Date(t.date)
+        return d >= startDate && d <= endDate
       })
     }
 
     setFilteredTimesheets(filtered)
   }
 
-  const handleSelectTimesheet = (timesheetId: string, checked: boolean) => {
-    if (checked) {
-      setSelectedTimesheets([...selectedTimesheets, timesheetId])
-    } else {
-      setSelectedTimesheets(selectedTimesheets.filter((id) => id !== timesheetId))
-    }
+  const handleSelectTimesheet = (id: string, checked: boolean) => {
+    setSelectedTimesheets(prev =>
+      checked ? [...prev, id] : prev.filter(x => x !== id)
+    )
   }
 
   const handleSelectAll = (checked: boolean) => {
-    if (checked) {
-      setSelectedTimesheets(filteredTimesheets.map((t) => t.id))
-    } else {
-      setSelectedTimesheets([])
-    }
+    setSelectedTimesheets(checked ? filteredTimesheets.map(t => t.id) : [])
   }
 
   const handleBulkAction = async () => {
     if (!bulkAction || selectedTimesheets.length === 0) return
 
-    const updates: any = {
-      approved_by: adminId,
-    }
-
+    const updates: any = { approved_by: adminId }
     if (bulkAction === "approve") {
       updates.status = "approved"
       updates.approved_at = new Date().toISOString()
@@ -204,163 +208,105 @@ export function TimesheetDashboard({ companyId, adminId }: TimesheetDashboardPro
     }
 
     try {
-      // Check if we're using mock data
       const mockUser = localStorage.getItem('mockUser')
-      
       if (mockUser) {
-        // Handle mock data updates
-        const mockTimesheets = JSON.parse(localStorage.getItem(MOCK_TIMESHEET_KEY) || '[]')
-        
-        const updatedTimesheets = mockTimesheets.map((timesheet: any) => {
-          if (selectedTimesheets.includes(timesheet.id)) {
-            return { ...timesheet, ...updates }
-          }
-          return timesheet
-        })
-        
-        localStorage.setItem(MOCK_TIMESHEET_KEY, JSON.stringify(updatedTimesheets))
-        
-        // Trigger update event
-        window.dispatchEvent(new CustomEvent('timesheetUpdated'))
+        const mockData = JSON.parse(localStorage.getItem(MOCK_TIMESHEET_KEY) || '[]')
+        const updated = mockData.map((t: any) =>
+          selectedTimesheets.includes(t.id) ? { ...t, ...updates } : t
+        )
+        localStorage.setItem(MOCK_TIMESHEET_KEY, JSON.stringify(updated))
+        window.dispatchEvent(new CustomEvent('timesheet-updated'))
       } else {
-        // Real Supabase update
-        const { error } = await supabase.from("timesheets").update(updates).in("id", selectedTimesheets)
-        
+        const { error } = await supabase
+          .from("timesheets")
+          .update(updates)
+          .in("id", selectedTimesheets)
         if (error) throw error
       }
 
-      await loadTimesheets()
+      loadTimesheets()
       setSelectedTimesheets([])
       setShowBulkActions(false)
       setBulkAction("")
       setBulkReason("")
     } catch (error) {
-      console.error("Error updating timesheets:", error)
+      console.error("Bulk action failed:", error)
     }
   }
 
   const exportTimesheets = () => {
-    const csvContent = [
+    const csv = [
       ["Employee", "Date", "Hours", "Overtime", "Status", "Department", "Description"].join(","),
-      ...filteredTimesheets.map((t) =>
-        [
-          `"${t.profiles?.first_name} ${t.profiles?.last_name}"`,
-          t.date,
-          t.hours_worked,
-          t.overtime_hours || 0,
-          t.status,
-          `"${t.profiles?.department || ""}"`,
-          `"${t.description || ""}"`,
-        ].join(","),
-      ),
+      ...filteredTimesheets.map(t => [
+        `"${t.profiles?.first_name} ${t.profiles?.last_name}"`,
+        t.date,
+        t.hours_worked,
+        t.overtime_hours || 0,
+        t.status,
+        `"${t.profiles?.department || ""}"`,
+        `"${t.description || ""}"`
+      ].join(","))
     ].join("\n")
 
-    const blob = new Blob([csvContent], { type: "text/csv" })
-    const url = window.URL.createObjectURL(blob)
+    const blob = new Blob([csv], { type: "text/csv" })
+    const url = URL.createObjectURL(blob)
     const a = document.createElement("a")
     a.href = url
     a.download = `timesheets-${format(new Date(), "yyyy-MM-dd")}.csv`
     a.click()
-    window.URL.revokeObjectURL(url)
+    URL.revokeObjectURL(url)
   }
 
   const getStatusBadge = (status: string) => {
-    const colors = {
+    const colors: Record<string, string> = {
       draft: "bg-gray-100 text-gray-800",
       submitted: "bg-blue-100 text-blue-800",
       approved: "bg-green-100 text-green-800",
       rejected: "bg-red-100 text-red-800",
     }
-
-    return (
-      <Badge className={colors[status as keyof typeof colors]}>
-        {status.charAt(0).toUpperCase() + status.slice(1)}
-      </Badge>
-    )
+    return <Badge className={colors[status] || "bg-gray-100"}>{status}</Badge>
   }
 
   if (isLoading) {
-    return (
-      <div className="space-y-6">
-        <div className="h-32 bg-gray-100 rounded-lg animate-pulse" />
-        <div className="h-96 bg-gray-100 rounded-lg animate-pulse" />
-      </div>
-    )
+    return <div className="space-y-6"><div className="h-96 bg-gray-100 rounded-lg animate-pulse" /></div>
   }
 
   return (
     <div className="space-y-6">
-      {/* Stats Cards */}
+      {/* Stats */}
       <div className="grid grid-cols-1 md:grid-cols-5 gap-4">
-        <Card>
-          <CardContent className="p-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm text-gray-600">Total</p>
-                <p className="text-2xl font-bold">{stats.total}</p>
+        {[
+          { label: "Total", value: stats.total, icon: FileText },
+          { label: "Pending", value: stats.pending, icon: Clock, color: "text-blue-600" },
+          { label: "Approved", value: stats.approved, icon: CheckCircle, color: "text-green-600" },
+          { label: "Rejected", value: stats.rejected, icon: XCircle, color: "text-red-600" },
+          { label: "Draft", value: stats.draft, icon: Users },
+        ].map((stat, i) => (
+          <Card key={i}>
+            <CardContent className="p-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="text-sm text-gray-600">{stat.label}</p>
+                  <p className={`text-2xl font-bold ${stat.color || ""}`}>{stat.value}</p>
+                </div>
+                <stat.icon className="w-8 h-8 text-gray-400" />
               </div>
-              <FileText className="w-8 h-8 text-gray-400" />
-            </div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="p-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm text-gray-600">Pending</p>
-                <p className="text-2xl font-bold text-blue-600">{stats.pending}</p>
-              </div>
-              <Clock className="w-8 h-8 text-blue-400" />
-            </div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="p-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm text-gray-600">Approved</p>
-                <p className="text-2xl font-bold text-green-600">{stats.approved}</p>
-              </div>
-              <CheckCircle className="w-8 h-8 text-green-400" />
-            </div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="p-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm text-gray-600">Rejected</p>
-                <p className="text-2xl font-bold text-red-600">{stats.rejected}</p>
-              </div>
-              <XCircle className="w-8 h-8 text-red-400" />
-            </div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="p-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm text-gray-600">Draft</p>
-                <p className="text-2xl font-bold text-gray-600">{stats.draft}</p>
-              </div>
-              <Users className="w-8 h-8 text-gray-400" />
-            </div>
-          </CardContent>
-        </Card>
+            </CardContent>
+          </Card>
+        ))}
       </div>
 
-      {/* Filters and Actions */}
+      {/* Main Card */}
       <Card>
         <CardHeader>
-          <div className="flex items-center justify-between">
+          <div className="flex justify-between items-center">
             <div>
               <CardTitle>Timesheet Management</CardTitle>
-              <CardDescription>Manage and approve employee timesheets</CardDescription>
+              <CardDescription>Review and approve employee timesheets</CardDescription>
             </div>
             <div className="flex gap-2">
               <Button onClick={exportTimesheets} variant="outline" size="sm">
-                <Download className="w-4 h-4 mr-2" />
-                Export
+                <Download className="w-4 h-4 mr-2" /> Export
               </Button>
               {selectedTimesheets.length > 0 && (
                 <Button onClick={() => setShowBulkActions(true)} size="sm">
@@ -371,22 +317,21 @@ export function TimesheetDashboard({ companyId, adminId }: TimesheetDashboardPro
           </div>
         </CardHeader>
         <CardContent>
+          {/* Filters */}
           <div className="flex flex-wrap gap-4 mb-6">
             <div className="flex-1 min-w-64">
               <div className="relative">
-                <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400 w-4 h-4" />
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 w-4 h-4" />
                 <Input
-                  placeholder="Search employees, ID, or description..."
+                  placeholder="Search employees, ID, description..."
                   value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
+                  onChange={e => setSearchTerm(e.target.value)}
                   className="pl-10"
                 />
               </div>
             </div>
             <Select value={statusFilter} onValueChange={setStatusFilter}>
-              <SelectTrigger className="w-40">
-                <SelectValue />
-              </SelectTrigger>
+              <SelectTrigger className="w-40"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All Status</SelectItem>
                 <SelectItem value="draft">Draft</SelectItem>
@@ -396,9 +341,7 @@ export function TimesheetDashboard({ companyId, adminId }: TimesheetDashboardPro
               </SelectContent>
             </Select>
             <Select value={dateFilter} onValueChange={setDateFilter}>
-              <SelectTrigger className="w-40">
-                <SelectValue />
-              </SelectTrigger>
+              <SelectTrigger className="w-40"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All Time</SelectItem>
                 <SelectItem value="today">Today</SelectItem>
@@ -408,62 +351,53 @@ export function TimesheetDashboard({ companyId, adminId }: TimesheetDashboardPro
             </Select>
           </div>
 
-          {/* Timesheets Table */}
+          {/* Table */}
           <div className="border rounded-lg overflow-hidden">
-            <div className="bg-gray-50 px-4 py-3 border-b">
-              <div className="flex items-center gap-4">
-                <Checkbox
-                  checked={selectedTimesheets.length === filteredTimesheets.length && filteredTimesheets.length > 0}
-                  onCheckedChange={handleSelectAll}
-                />
-                <span className="text-sm font-medium">
-                  {filteredTimesheets.length} timesheet{filteredTimesheets.length !== 1 ? "s" : ""}
-                </span>
-              </div>
+            <div className="bg-gray-50 px-4 py-3 border-b flex items-center gap-4">
+              <Checkbox
+                checked={selectedTimesheets.length === filteredTimesheets.length && filteredTimesheets.length > 0}
+                onCheckedChange={handleSelectAll}
+              />
+              <span className="text-sm font-medium">
+                {filteredTimesheets.length} timesheet{filteredTimesheets.length !== 1 ? "s" : ""}
+              </span>
             </div>
-
             <div className="divide-y max-h-96 overflow-y-auto">
               {filteredTimesheets.length === 0 ? (
                 <div className="p-8 text-center text-gray-500">
                   <FileText className="w-12 h-12 mx-auto mb-3 text-gray-300" />
-                  <p className="text-lg font-medium">No timesheets found</p>
-                  <p className="text-sm">Try adjusting your filters or check back later</p>
+                  <p className="font-medium">No timesheets found</p>
+                  <p className="text-sm">Try adjusting filters</p>
                 </div>
               ) : (
-                filteredTimesheets.map((timesheet) => (
-                  <div key={timesheet.id} className="p-4 hover:bg-gray-50">
+                filteredTimesheets.map(t => (
+                  <div key={t.id} className="p-4 hover:bg-gray-50">
                     <div className="flex items-center gap-4">
                       <Checkbox
-                        checked={selectedTimesheets.includes(timesheet.id)}
-                        onCheckedChange={(checked) => handleSelectTimesheet(timesheet.id, checked as boolean)}
+                        checked={selectedTimesheets.includes(t.id)}
+                        onCheckedChange={c => handleSelectTimesheet(t.id, c as boolean)}
                       />
                       <Avatar className="h-10 w-10">
                         <AvatarFallback className="bg-blue-100 text-blue-600">
-                          {`${timesheet.profiles?.first_name?.[0] || ""}${timesheet.profiles?.last_name?.[0] || ""}`}
+                          {`${t.profiles?.first_name?.[0] || ""}${t.profiles?.last_name?.[0] || ""}`}
                         </AvatarFallback>
                       </Avatar>
-                      <div className="flex-1 min-w-0">
+                      <div className="flex-1">
                         <div className="flex items-center gap-3 mb-1">
-                          <p className="font-medium">
-                            {timesheet.profiles?.first_name} {timesheet.profiles?.last_name}
-                          </p>
-                          {getStatusBadge(timesheet.status)}
+                          <p className="font-medium">{t.profiles?.first_name} {t.profiles?.last_name}</p>
+                          {getStatusBadge(t.status)}
                         </div>
                         <div className="flex items-center gap-4 text-sm text-gray-600">
-                          <span>{format(new Date(timesheet.date), "MMM dd, yyyy")}</span>
-                          <span>{timesheet.hours_worked}h worked</span>
-                          {timesheet.overtime_hours > 0 && (
-                            <span className="text-orange-600">+{timesheet.overtime_hours}h overtime</span>
-                          )}
-                          <span>{timesheet.profiles?.department}</span>
+                          <span>{format(new Date(t.date), "MMM dd, yyyy")}</span>
+                          <span>{t.hours_worked}h</span>
+                          {t.overtime_hours > 0 && <span className="text-orange-600">+{t.overtime_hours}h OT</span>}
+                          <span>{t.profiles?.department}</span>
                         </div>
-                        {timesheet.description && (
-                          <p className="text-xs text-gray-500 mt-1 truncate">{timesheet.description}</p>
-                        )}
+                        {t.description && <p className="text-xs text-gray-500 mt-1 truncate">{t.description}</p>}
                       </div>
                       <div className="text-right text-xs text-gray-500">
-                        {timesheet.submitted_at && <p>Submitted {format(new Date(timesheet.submitted_at), "MMM dd")}</p>}
-                        {timesheet.approved_at && <p>Approved {format(new Date(timesheet.approved_at), "MMM dd")}</p>}
+                        {t.submitted_at && <p>Submitted {format(new Date(t.submitted_at), "MMM dd")}</p>}
+                        {t.approved_at && <p>Approved {format(new Date(t.approved_at), "MMM dd")}</p>}
                       </div>
                     </div>
                   </div>
@@ -474,53 +408,39 @@ export function TimesheetDashboard({ companyId, adminId }: TimesheetDashboardPro
         </CardContent>
       </Card>
 
-      {/* Bulk Actions Dialog */}
+      {/* Bulk Dialog */}
       <Dialog open={showBulkActions} onOpenChange={setShowBulkActions}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Bulk Actions</DialogTitle>
             <DialogDescription>
-              Apply actions to {selectedTimesheets.length} selected timesheet
-              {selectedTimesheets.length !== 1 ? "s" : ""}
+              Apply to {selectedTimesheets.length} timesheet{selectedTimesheets.length > 1 ? "s" : ""}
             </DialogDescription>
           </DialogHeader>
-
           <div className="space-y-4">
-            <div className="space-y-2">
-              <label className="text-sm font-medium">Action</label>
-              <Select value={bulkAction} onValueChange={setBulkAction}>
-                <SelectTrigger>
-                  <SelectValue placeholder="Select action" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="approve">Approve All</SelectItem>
-                  <SelectItem value="reject">Reject All</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-
+            <Select value={bulkAction} onValueChange={setBulkAction}>
+              <SelectTrigger><SelectValue placeholder="Choose action" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="approve">Approve</SelectItem>
+                <SelectItem value="reject">Reject</SelectItem>
+              </SelectContent>
+            </Select>
             {bulkAction === "reject" && (
-              <div className="space-y-2">
-                <label className="text-sm font-medium">Rejection Reason</label>
-                <Textarea
-                  value={bulkReason}
-                  onChange={(e) => setBulkReason(e.target.value)}
-                  placeholder="Please provide a reason for rejection..."
-                  rows={3}
-                />
-              </div>
+              <Textarea
+                placeholder="Reason for rejection..."
+                value={bulkReason}
+                onChange={e => setBulkReason(e.target.value)}
+                rows={3}
+              />
             )}
-
             <div className="flex gap-3 pt-4">
-              <Button variant="outline" onClick={() => setShowBulkActions(false)} className="flex-1">
-                Cancel
-              </Button>
+              <Button variant="outline" onClick={() => setShowBulkActions(false)} className="flex-1">Cancel</Button>
               <Button
                 onClick={handleBulkAction}
                 disabled={!bulkAction || (bulkAction === "reject" && !bulkReason.trim())}
                 className="flex-1"
               >
-                Apply Action
+                Apply
               </Button>
             </div>
           </div>

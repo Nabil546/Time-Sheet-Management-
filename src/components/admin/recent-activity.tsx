@@ -46,22 +46,39 @@ export function RecentActivity({ companyId }: RecentActivityProps) {
         setIsLoading(false)
       } else {
         // Get recent timesheet activities
-        const { data } = await supabase
+        const { data, error } = await supabase
           .from("timesheets")
-          .select(`
-            *,
-            profiles (
-              first_name,
-              last_name
-            )
-          `)
+          .select("*")
           .eq("company_id", companyId)
           .order("updated_at", { ascending: false })
           .limit(10)
 
-        if (data) {
-          setActivities(data)
+        if (error) {
+          console.error("Error loading recent activity:", error)
+          setIsLoading(false)
+          return
         }
+
+        let activities = data || []
+
+        // Enrich with profile data if available
+        if (activities.length > 0) {
+          const userIds = [...new Set(activities.map(t => t.user_id))]
+          const { data: profiles } = await supabase
+            .from("profiles")
+            .select("id, first_name, last_name")
+            .in("id", userIds)
+          
+          if (profiles) {
+            const profileMap = new Map(profiles.map(p => [p.id, p]))
+            activities = activities.map(t => ({
+              ...t,
+              profiles: profileMap.get(t.user_id) || null
+            }))
+          }
+        }
+
+        setActivities(activities)
         setIsLoading(false)
       }
     }
